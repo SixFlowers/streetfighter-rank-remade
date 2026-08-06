@@ -11,13 +11,13 @@
     "name": "SixFlowers"
   },
   "contributors": [],
-  "homepage": "https://github.com/SixFlowers/streetfighter-rank-remade#readme",
+  "homepage": "https://github.com/SixFlowers/koishi-plugin-streetfighter6-search#readme",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/SixFlowers/streetfighter-rank-remade.git"
+    "url": "git+https://github.com/SixFlowers/koishi-plugin-streetfighter6-search.git"
   },
   "bugs": {
-    "url": "https://github.com/SixFlowers/streetfighter-rank-remade/issues"
+    "url": "https://github.com/SixFlowers/koishi-plugin-streetfighter6-search/issues"
   },
   "keywords": [
     "chatbot",
