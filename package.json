@@ -1,0 +1,48 @@
+{
+  "name": "koishi-plugin-streetfighter6-search",
+  "description": "一个用于查询《街头霸王6》玩家数据的 Koishi 插件，支持排位查询、胜率分析、战斗记录截图、玩家搜索和绑定ID功能",
+  "version": "0.3.1",
+  "main": "lib/index.js",
+  "files": [
+    "lib"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "SixFlowers"
+  },
+  "contributors": [],
+  "homepage": "https://github.com/SixFlowers/koishi-plugin-streetfighter6-search#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/SixFlowers/koishi-plugin-streetfighter6-search.git"
+  },
+  "bugs": {
+    "url": "https://github.com/SixFlowers/koishi-plugin-streetfighter6-search/issues"
+  },
+  "keywords": [
+    "chatbot",
+    "koishi",
+    "plugin",
+    "streetfighter6",
+    "sf6",
+    "street-fighter",
+    "gaming",
+    "rank",
+    "buckler"
+  ],
+  "peerDependencies": {
+    "koishi": "^4.18.7"
+  },
+  "koishi": {
+    "description": {
+      "zh": "查询《街头霸王6》玩家数据的插件，支持排位查询、胜率分析、战斗记录截图、玩家搜索和绑定ID功能"
+    },
+    "service": {
+      "required": [
+        "puppeteer",
+        "database"
+      ],
+      "implements": []
+    }
+  }
+}
