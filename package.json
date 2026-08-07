@@ -8,7 +8,9 @@
   ],
   "scripts": {
     "build": "node build.cjs",
-    "prepublishOnly": "node build.cjs && node -e \"const p = require('./package.json'); console.log('Publishing v' + p.version)\""
+    "test": "node --test test/unit/*.test.js test/integration/*.test.js",
+    "pretest": "node build.cjs",
+    "prepublishOnly": "node build.cjs && npm test && node -e \"const p = require('./package.json'); console.log('Publishing v' + p.version)\""
   },
   "license": "MIT",
   "author": {
