@@ -224,9 +224,33 @@ export function apply(ctx: Context, config: Config) {
   const COOLDOWN_SEC = 5 // 冷却时间 5 秒
   const SHOW_WAITING_MESSAGE = true // 显示等待消息
 
-  let runtimeCookie = (config.cookie?.trim() || process.env.SF6_COOKIE || '').trim()
+  // Cookie 三重来源：配置 > 磁盘持久化 > 空
+  const DATA_DIR = resolve(ctx.baseDir || process.cwd(), 'data', 'streetfighter6-rank')
+  const COOKIE_FILE = join(DATA_DIR, 'cookie.txt')
+  let runtimeCookie = (config.cookie?.trim() || '').trim()
+  if (!runtimeCookie) {
+    // 配置为空时，尝试从磁盘加载上次保存的 Cookie
+    try {
+      if (existsSync(COOKIE_FILE)) {
+        runtimeCookie = readFileSync(COOKIE_FILE, 'utf8').trim()
+        if (runtimeCookie) infoLog('从磁盘加载上次保存的 Cookie')
+      }
+    } catch { runtimeCookie = '' }
+  }
+  // 持久化 Cookie 到磁盘（重启不丢）
+  function saveCookieToDisk(cookie: string) {
+    try {
+      if (!existsSync(DATA_DIR)) mkdirSync(DATA_DIR, { recursive: true })
+      writeFileSync(COOKIE_FILE, cookie, 'utf8')
+      debugLog('Cookie 已持久化到磁盘')
+    } catch (e: any) {
+      warnLog('持久化 Cookie 失败:', e?.message)
+    }
+  }
   let loginInProgress = false
   let loginPage: any = null  // 保持登录 puppeteer 页面存活，避免 Cookie 跨 session 失效
+  let pendCaptchaPage: any = null  // 等待用户手动完成验证码的页面
+  let pendCaptchaCallback: ((value: boolean) => void) | null = null  // 验证码完成后的回调
   let lastLoginAttempt = 0
   const LOGIN_RETRY_INTERVAL = 300000 // 5分钟重试间隔
 
@@ -410,8 +434,8 @@ export function apply(ctx: Context, config: Config) {
     log.warn(`[WARN] ${message}`, ...args)
   }
 
-  // 自动登录到CAPCOM ID获取Cookie — 返回 {cookies, page} 以便后续复用浏览器 session
-  async function performAutoLogin(force: boolean = false): Promise<{ cookies: string; page: any } | null> {
+  // 自动登录到CAPCOM ID获取Cookie — 返回 {cookies, page} 或 {needsCaptcha, screenshot, page} 或 null
+  async function performAutoLogin(force: boolean = false): Promise<{ cookies: string; page: any } | { needsCaptcha: true; screenshot: Buffer; page: any } | null> {
     if (!config.capcomEmail || !config.capcomPassword) {
       debugLog('未配置CAPCOM登录信息，跳过自动登录')
       return null
@@ -505,9 +529,17 @@ export function apply(ctx: Context, config: Config) {
                 if (isLoginPage) {
                   debugLog('页面包含登录/注册入口，Cookie 已失效');
                 } else if (isBotChallenge) {
-                  debugLog('检测到 Cloudflare/机器人验证页面，关闭此 session 重新登录');
-                  try { await page.close() } catch {}
-                  throw new Error('检测到机器人验证，需要新浏览器 session');
+                  debugLog('检测到机器人验证页面，保存页面等待用户手动完成...');
+                  const captchaScreenshot = await page.screenshot({ type: 'png' })
+                  pendCaptchaPage = page
+                  loginInProgress = false
+                  setTimeout(() => {
+                    if (pendCaptchaPage === page) {
+                      try { pendCaptchaPage.close() } catch {}
+                      pendCaptchaPage = null
+                    }
+                  }, 30 * 60 * 1000)
+                  return { needsCaptcha: true, screenshot: captchaScreenshot, page }
                 } else {
                   // 没有登录UI，且元素有内容 → 确认登录成功
                   confirmedLoggedIn = true;
@@ -516,6 +548,7 @@ export function apply(ctx: Context, config: Config) {
 
               if (confirmedLoggedIn) {
                 infoLog('登录验证通过（已确认页面包含真实排位数据），保持浏览器 session 存活');
+                await dismissPopups(page)
                 loginInProgress = false;
                 return { cookies: cookieString, page };
               }
@@ -730,9 +763,20 @@ export function apply(ctx: Context, config: Config) {
       await new Promise(resolve => setTimeout(resolve, 5000))
       const postSubmitText = await page.evaluate(() => document.body.innerText.toLowerCase())
       if (/解决挑战|验证您不是机器人|verify you are human|确认码|验证码|cloudflare|challenge/.test(postSubmitText)) {
-        warnLog('CAPCOM 登录页面要求人工验证（验证码/机器人检测），自动登录无法完成。')
-        warnLog('解决方法：在浏览器中手动登录 https://www.streetfighter.com/6/buckler/，获取 Cookie 后粘贴到插件配置的 Cookie 字段中')
-        throw new Error('CAPCOM 登录要求人工验证码，请使用手动 Cookie 方式配置登录（在浏览器登录后获取 Cookie 粘贴到配置中）')
+        warnLog('检测到验证码，将打开浏览器窗口供用户手动完成...')
+        const captchaScreenshot = await page.screenshot({ type: 'png' })
+        // ★ 不关闭页面，保存引用等待用户手动解决验证码
+        pendCaptchaPage = page
+        loginInProgress = false
+        // 30 分钟超时自动清理
+        setTimeout(() => {
+          if (pendCaptchaPage === page) {
+            try { pendCaptchaPage.close() } catch {}
+            pendCaptchaPage = null
+            if (pendCaptchaCallback) { pendCaptchaCallback(false); pendCaptchaCallback = null }
+          }
+        }, 30 * 60 * 1000)
+        return { needsCaptcha: true, screenshot: captchaScreenshot, page }
       }
       try {
         await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 120000 })
@@ -801,6 +845,7 @@ export function apply(ctx: Context, config: Config) {
       if (cookieString) {
         infoLog('自动登录成功，已获取Cookie，保持浏览器 session 存活')
         debugLog(`获得Cookie长度: ${cookieString.length}`)
+        await dismissPopups(page)
         loginInProgress = false
         return { cookies: cookieString, page }
       } else {
@@ -834,6 +879,7 @@ export function apply(ctx: Context, config: Config) {
       if (result) {
         runtimeCookie = result.cookies
         loginPage = result.page
+        saveCookieToDisk(runtimeCookie)
         infoLog('已通过自动登录更新Cookie，浏览器 session 保持存活')
         return true
       }
@@ -849,6 +895,7 @@ export function apply(ctx: Context, config: Config) {
         if (result) {
           runtimeCookie = result.cookies
           loginPage = result.page
+          saveCookieToDisk(runtimeCookie)
           infoLog('已刷新Cookie，浏览器 session 保持存活')
           return true
         }
@@ -905,6 +952,56 @@ export function apply(ctx: Context, config: Config) {
     if (loginPage) {
       try { await loginPage.close() } catch {}
       loginPage = null
+    }
+  }
+
+  // 检查用户是否已手动完成验证码
+  async function checkCaptchaResolved(): Promise<{ cookies: string; page: any } | null> {
+    if (!pendCaptchaPage) return null
+    try {
+      await pendCaptchaPage.url() // 测试页面是否还活着
+    } catch {
+      pendCaptchaPage = null
+      return null
+    }
+    // 尝试导航到 profile 页验证登录状态
+    try {
+      await pendCaptchaPage.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 15000 })
+      await new Promise(r => setTimeout(r, 3000))
+      const text = await pendCaptchaPage.evaluate(() => document.body.innerText)
+      const html = await pendCaptchaPage.evaluate(() => document.documentElement.outerHTML)
+      const hasCaptcha = /解决挑战|验证您不是机器人|verify you are human|验证码/.test(text)
+      const hasLogin = /登录\s*\/\s*注册/i.test(text)
+      const hasData = /所用角色|段位积分|character_name/.test(text)
+
+      if (hasCaptcha) {
+        infoLog('验证码尚未完成，请继续在浏览器中操作')
+        return null
+      }
+      if (hasLogin && !hasData) {
+        infoLog('登录未成功（页面仍有登录入口），请检查账号密码或重试')
+        try { await pendCaptchaPage.close() } catch {}
+        pendCaptchaPage = null
+        return null
+      }
+      if (hasData) {
+        infoLog('验证码已通过，登录成功！')
+        const cookies = await pendCaptchaPage.cookies()
+        const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ')
+        loginPage = pendCaptchaPage // 转为正式 loginPage
+        pendCaptchaPage = null
+        runtimeCookie = cookieString
+        saveCookieToDisk(runtimeCookie)
+        if (pendCaptchaCallback) { pendCaptchaCallback(true); pendCaptchaCallback = null }
+        return { cookies: cookieString, page: loginPage }
+      }
+      infoLog('无法确定登录状态（页面可能还在加载），请稍后再试')
+      return null
+    } catch (e: any) {
+      warnLog('验证码检查失败:', e?.message)
+      try { await pendCaptchaPage.close() } catch {}
+      pendCaptchaPage = null
+      return null
     }
   }
 
@@ -1052,6 +1149,54 @@ export function apply(ctx: Context, config: Config) {
       debugLog('预设Cookie同意标记完成')
     } catch (e) {
       debugLog('预设Cookie同意标记失败（非致命）:', e?.message)
+    }
+  }
+  // 关闭页面上的各种弹窗（促销、通知、协议更新等），避免截图被遮挡
+  async function dismissPopups(page: any) {
+    try {
+      // 方法1: 按 Escape 关闭键盘可关闭的弹窗
+      await page.keyboard.press('Escape')
+      await new Promise(r => setTimeout(r, 300))
+      // 方法2: 点击常见的关闭按钮
+      const closeSelectors = [
+        '[class*="close"]', '[class*="Close"]',
+        '[aria-label="Close"]', '[aria-label="close"]',
+        '[class*="dismiss"]', '[class*="Dismiss"]',
+        'button:has(svg)', // 很多关闭按钮是 SVG 图标
+        '.modal-close', '.dialog-close', '.popup-close',
+        '[data-dismiss="modal"]',
+      ]
+      for (const sel of closeSelectors) {
+        try {
+          const btn = await page.$(sel)
+          if (btn) {
+            await btn.click()
+            await new Promise(r => setTimeout(r, 200))
+          }
+        } catch {}
+      }
+      // 方法3: 点击遮罩层（modal backdrop / overlay）
+      try {
+        await page.evaluate(() => {
+          const overlays = document.querySelectorAll('[class*="overlay"], [class*="backdrop"], [class*="modal-backdrop"]')
+          overlays.forEach((el: any) => { try { el.click() } catch {} })
+        })
+      } catch {}
+      // 方法4: 直接移除固定定位的遮罩元素（兜底）
+      try {
+        await page.evaluate(() => {
+          const modals = document.querySelectorAll('div[class*="modal"], div[class*="dialog"], div[class*="popup"], div[class*="overlay"], div[class*="backdrop"]')
+          modals.forEach((el: any) => {
+            const style = window.getComputedStyle(el)
+            if ((style.position === 'fixed' || style.position === 'absolute') && (style as any).zIndex > '100') {
+              el.remove()
+            }
+          })
+        })
+      } catch {}
+      debugLog('弹窗关闭处理完成')
+    } catch (e: any) {
+      debugLog('弹窗关闭处理失败（非致命）:', e?.message)
     }
   }
   // 检查并点击Cookie同意按钮（增强版 - 处理多种Cookie横幅）
@@ -4806,31 +4951,73 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
         return '登录正在进行中，请稍后再试'
       }
 
+      // 如果之前有等待验证码的页面，先关掉
+      if (pendCaptchaPage) {
+        try { await pendCaptchaPage.close() } catch {}
+        pendCaptchaPage = null
+      }
+
       try {
         infoLog(`用户 ${session?.userId} 手动触发登录`)
         const waiting = await session?.send('🔄 正在尝试登录CAPCOM ID，请稍候...')
 
-        const newCookie = await performAutoLogin(true)
+        const result = await performAutoLogin(true)
 
         // 撤回等待消息
         if (waiting && Array.isArray(waiting) && waiting[0] && session?.bot?.deleteMessage && session?.channelId) {
-          try {
-            await session.bot.deleteMessage(session.channelId, waiting[0])
-          } catch (e) {
-            debugLog('撤回等待消息失败:', e)
-          }
+          try { await session.bot.deleteMessage(session.channelId, waiting[0]) } catch {}
         }
 
-        if (newCookie) {
-          runtimeCookie = newCookie
-          return '✅ 登录成功，已获取新的Cookie'
-        } else {
-          return '❌ 登录失败，请检查配置的邮箱密码是否正确'
+        if (!result) {
+          return '❌ 登录失败，请检查配置的邮箱密码是否正确，或稍后重试'
         }
+
+        if ('needsCaptcha' in result) {
+          // 需要人工验证码：发送截图，告诉用户去浏览器手动操作
+          await session?.send(h.image(result.screenshot, 'image/png'))
+          return '⚠️ Capcom 要求人工验证，请查看截图。\n\n在浏览器窗口中手动完成验证码后，发送「SF6继续」完成登录。\n（30 分钟内有效）'
+        }
+
+        // 登录成功
+        runtimeCookie = result.cookies
+        saveCookieToDisk(runtimeCookie)
+        return '✅ 登录成功，已获取新的Cookie（已自动保存，重启不丢）'
       } catch (e: any) {
         warnLog('手动登录失败:', e)
         return `登录失败：${e?.message || '未知错误'}`
       }
+    })
+
+  ctx.command('SF6继续', '完成验证码后继续登录流程')
+    .action(async ({ session }) => {
+      if (!pendCaptchaPage) {
+        return '当前没有等待完成的验证码。请先使用「SF6登录」触发登录流程。'
+      }
+
+      infoLog(`用户 ${session?.userId} 请求检查验证码状态`)
+      await session?.send('🔍 正在检查验证码是否已完成...')
+
+      const result = await checkCaptchaResolved()
+
+      if (!result) {
+        return '⏳ 验证码似乎尚未完成，请在浏览器窗口中继续操作。\n完成后再次发送「SF6继续」。'
+      }
+
+      runtimeCookie = result.cookies
+      saveCookieToDisk(runtimeCookie)
+      return '✅ 验证码已通过，登录成功！Cookie 已更新（已自动保存，重启不丢）。'
+    })
+
+  ctx.command('SF6设置Cookie <cookie:text>', '手动设置 Cookie（手机友好，重启不丢）')
+    .action(async ({ session }, cookie) => {
+      if (!cookie?.trim()) {
+        return '用法：SF6设置Cookie <cookie字符串>\n\n获取 Cookie 的方法见：\nhttps://github.com/SixFlowers/koishi-plugin-streetfighter6-search/blob/main/tools/cookie-extractor.html'
+      }
+      const trimmed = cookie.trim()
+      runtimeCookie = trimmed
+      saveCookieToDisk(trimmed)
+      infoLog(`用户 ${session?.userId} 手动设置 Cookie，长度: ${trimmed.length}`)
+      return `✅ Cookie 已设置并保存到磁盘（长度: ${trimmed.length} 字符），重启不丢。`
     })
 
   // 检查登录状态
@@ -4877,8 +5064,10 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
     .action(async ({ session }) => {
       runtimeCookie = ''
       lastLoginAttempt = 0
+      // 同时清除磁盘持久化的 Cookie
+      try { if (existsSync(COOKIE_FILE)) writeFileSync(COOKIE_FILE, '', 'utf8') } catch {}
       infoLog(`用户 ${session?.userId} 手动清除Cookie`)
-      return '✅ 已清除当前Cookie，下次查询时将重新获取'
+      return '✅ 已清除当前Cookie（内存+磁盘），下次查询时将重新获取'
     })
 
   // 帮助命令

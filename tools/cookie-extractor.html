@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SF6 Cookie 提取</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, sans-serif; background: #1a1a2e; color: #eee; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+  .card { background: #16213e; border-radius: 12px; padding: 24px; max-width: 500px; width: 100%; box-shadow: 0 8px 32px rgba(0,0,0,.4); }
+  h1 { font-size: 20px; margin-bottom: 4px; }
+  .sub { color: #888; font-size: 13px; margin-bottom: 20px; }
+  .method { background: #0f3460; border-radius: 8px; padding: 20px; margin-bottom: 16px; }
+  .method h2 { font-size: 15px; margin-bottom: 12px; color: #e94560; }
+  .method p, .method li { font-size: 13px; color: #ccc; line-height: 1.7; }
+  .method ol { padding-left: 20px; margin-top: 8px; }
+  .bookmarklet { display: block; background: #e94560; color: #fff; text-align: center; padding: 14px; border-radius: 8px; text-decoration: none; font-size: 15px; font-weight: bold; margin: 12px 0; user-select: all; cursor: grab; word-break: break-all; font-family: monospace; font-size: 12px; }
+  .bookmarklet:hover { background: #c0392b; }
+  .tip { background: #1a1a2e; border: 1px solid #333; border-radius: 8px; padding: 12px; font-size: 12px; color: #888; margin-top: 12px; }
+  code { background: #0a0a15; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>🎮 SF6 Cookie 提取</h1>
+  <p class="sub">用于 koishi-plugin-streetfighter6-search</p>
+
+  <!-- Method 1: Bookmarklet -->
+  <div class="method">
+    <h2>📌 方法一：一键书签（推荐，手机/电脑通用）</h2>
+    <ol>
+      <li>在浏览器里打开 <a href="https://www.streetfighter.com/6/buckler/zh-hans/" target="_blank" style="color:#64b5f6">Capcom Buckler</a> 并登录</li>
+      <li>把下面的链接<strong>拖到书签栏</strong>（或长按→添加到书签）：</li>
+    </ol>
+    <a class="bookmarklet" href="javascript:(function(){var c=document.cookie.split(';').map(function(s){return s.trim()}).filter(function(s){return s.includes('=')}).join('; ');var t=document.createElement('textarea');t.value=c;t.style.cssText='position:fixed;top:10px;left:10px;width:90vw;height:120px;z-index:99999;background:#111;color:#0f0;border:2px solid #e94560;border-radius:8px;padding:10px;font:12px monospace;';document.body.appendChild(t);t.select();t.setSelectionRange(0,99999);navigator.clipboard.writeText(c).then(function(){t.style.borderColor='#0f0';t.placeholder='✅ 已复制！Cookie 长度: '+c.length+' 字符'});})();">🎮 提取 SF6 Cookie</a>
+    <div class="tip">💡 <strong>使用方法</strong>：登录 Capcom 后，点这个书签 → Cookie 自动复制到剪贴板 → 贴到 Koishi 插件的 Cookie 配置里。<br>💡 <strong>手机添加书签</strong>：长按链接 → 添加到书签。然后在 Capcom 页面打开书签。</div>
+  </div>
+
+  <!-- Method 2: Manual (Desktop) -->
+  <div class="method">
+    <h2>🖥️ 方法二：手动提取（桌面浏览器）</h2>
+    <ol>
+      <li>Chrome/Edge 打开 Buckler 并登录</li>
+      <li>按 <code>F12</code> → <code>Application</code> 标签 → 左侧 <code>Cookies</code></li>
+      <li>选中 <code>streetfighter.com</code> → 逐个复制 <code>name=value</code></li>
+      <li>用 <code>; </code>（分号+空格）拼接成一行</li>
+      <li>粘贴到 Koishi 插件配置的 Cookie 字段</li>
+    </ol>
+  </div>
+
+  <!-- Method 3: Extension -->
+  <div class="method">
+    <h2>🔌 方法三：浏览器扩展</h2>
+    <p>安装 <a href="https://chrome.google.com/webstore/detail/editthiscookie/fngmhnnpilhplaeedifhccceomclgfbg" target="_blank" style="color:#64b5f6">EditThisCookie</a>（Chrome/Edge），登录后点扩展图标 → Export → 选择 "Semicolon separated" 格式 → 复制粘贴。</p>
+  </div>
+
+  <div class="tip" style="text-align:center; margin-top:20px;">
+    拿到 Cookie 后，在 Koishi 控制台 → 插件配置 → streetfighter6-search → Cookie 字段 → 粘贴 → 保存
+  </div>
+</div>
+</body>
+</html>

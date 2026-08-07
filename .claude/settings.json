@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(node -e \"const p=require\\('C:/Users/Mr.Forgettable/AppData/Roaming/koishi/Desktop/data/instances/default/node_modules/koishi-plugin-puppeteer'\\); console.log\\('puppeteer available:', typeof p\\);\")",
+      "Bash(node -e \"try{require\\('puppeteer-core'\\);console.log\\('puppeteer-core OK'\\)}catch\\(e\\){console.log\\('puppeteer-core:',e.message\\)} try{require\\('puppeteer'\\);console.log\\('puppeteer OK'\\)}catch\\(e\\){console.log\\('puppeteer:',e.message\\)}\")",
+      "Bash(node -e ' *)",
+      "Bash(mkdir -p test-output)",
+      "Bash(node test/capcom-login-test.js \"2718124543@qq.com\" \"XUweiYY051124\")",
+      "Bash(git rm *)"
+    ]
+  }
+}
