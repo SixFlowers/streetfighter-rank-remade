@@ -439,20 +439,27 @@ export function apply(ctx: Context, config: Config) {
 
     infoLog('开始自动登录 CAPCOM ID...')
 
+    // ★ 创建全新页面，清除浏览器残留数据（防止 puppeteer 复用 profile 积累 bot 指纹）
     let page = await ctx.puppeteer.page()
+    await page.setUserAgent(config.userAgent)
+    await page.setViewport({ width: 1920, height: 1080 })
+
+    // 清除页面任何残留的 cookie / storage（防止旧 session 数据干扰）
+    try {
+      const cdpSession = await page.createCDPSession()
+      await cdpSession.send('Network.clearBrowserCookies')
+      await cdpSession.send('Network.clearBrowserCache')
+    } catch { /* CDP 不可用时忽略 */ }
 
     try {
-      // 设置浏览器环境
-      await page.setUserAgent(config.userAgent)
-      await page.setViewport({ width: 1920, height: 1080 })
-
-      // 新增：先访问主页检查登录状态
-      debugLog('访问Buckler主页检查登录状态...')
+      // 快速检查主页是否已登录（用 domcontentloaded 而不是 networkidle2，更快）
+      debugLog('快速检查主页登录状态...')
       await preSetConsentCookies(page)
-      await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'networkidle2', timeout: 120000 });
+      await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await new Promise(resolve => setTimeout(resolve, 2000))
       const mainPageHtml = await page.evaluate(() => document.documentElement.outerHTML);
 
-      // 通过检查页面是否包含特定的个人资料链接来判断是否已登录
+      // 只有非常明确有 profile 链接 + 无登录 UI 才认为已登录
       const isLoggedIn = !looksLikeLoginPage(mainPageHtml) && /profile\/\d+/.test(mainPageHtml);
 
       if (isLoggedIn) {
@@ -531,14 +538,27 @@ export function apply(ctx: Context, config: Config) {
       }
 
 
-      // ★ 如果验证失败关闭了旧页面，开一个全新的浏览器页面做登录
-      try {
-        await page.url(); // 测试旧页面是否还活着
-      } catch {
-        debugLog('旧页面已关闭，创建全新浏览器页面进行登录（避免旧 session 的 bot 标记）');
+      // ★ 确保用全新页面做完整登录（清除旧 session 的 bot 指纹）
+      let needNewPage = false
+      try { await page.url() } catch { needNewPage = true }
+      if (needNewPage) {
+        debugLog('旧页面已关闭，创建全新浏览器页面进行登录');
+      } else {
+        // 页面还活着也关掉，开新的 —— 已被标记的可能性太高
+        debugLog('关闭当前页面，创建全新无痕页面进行登录（防止 bot 指纹累积）');
+        try { await page.close() } catch {}
+        needNewPage = true
+      }
+      if (needNewPage) {
         page = await ctx.puppeteer.page();
         await page.setUserAgent(config.userAgent);
         await page.setViewport({ width: 1920, height: 1080 });
+        // 清除新页面的残留数据
+        try {
+          const cdpSession = await page.createCDPSession()
+          await cdpSession.send('Network.clearBrowserCookies')
+          await cdpSession.send('Network.clearBrowserCache')
+        } catch {}
       }
 
       // 第一步：直接访问登录页面
@@ -790,8 +810,11 @@ export function apply(ctx: Context, config: Config) {
     } catch (e: any) {
       warnLog('自动登录失败:', e?.message)
       loginInProgress = false
-      // 登录失败关闭页面避免泄漏
+      // 登录失败关闭页面 + 清理浏览器数据（防止下次残留 bot 指纹）
       try { await page.close() } catch {}
+      // 同时清掉 loginPage 引用（如果之前已经赋值了的话）
+      if (loginPage === page) loginPage = null
+      runtimeCookie = ''
       return null
     }
   }
