@@ -220,7 +220,7 @@ export function apply(ctx: Context, config: Config) {
 
   // 内部常量
   const CACHE_TTL = 600 // 缓存时间 600 秒
-  const HTTP_TIMEOUT = 15000 // HTTP 超时 15 秒
+  const HTTP_TIMEOUT = 30000 // HTTP 超时 30 秒
   const COOLDOWN_SEC = 5 // 冷却时间 5 秒
   const SHOW_WAITING_MESSAGE = true // 显示等待消息
 
@@ -483,8 +483,8 @@ export function apply(ctx: Context, config: Config) {
       // 快速检查主页是否已登录（用 domcontentloaded 而不是 networkidle2，更快）
       debugLog('快速检查主页登录状态...')
       await preSetConsentCookies(page)
-      await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-      await new Promise(resolve => setTimeout(resolve, 2000))
+      await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+      await new Promise(resolve => setTimeout(resolve, 3000))
       const mainPageHtml = await page.evaluate(() => document.documentElement.outerHTML);
 
       // 只有非常明确有 profile 链接 + 无登录 UI 才认为已登录
@@ -501,12 +501,12 @@ export function apply(ctx: Context, config: Config) {
             // ★ 正向确认登录：导航到 profile 页，等待真正的排位数据加载
             debugLog('导航到 profile 页面，等待排位数据加载以确认登录有效...');
             try {
-              await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+              await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 60000 });
               let confirmedLoggedIn = false;
 
               // 第一步：等待排位数据元素出现
               try {
-                await page.waitForSelector('[class*="character_character_status"], [class*="status_name"], [class*="character_name"]', { timeout: 15000 });
+                await page.waitForSelector('[class*="character_character_status"], [class*="status_name"], [class*="character_name"]', { timeout: 30000 });
               } catch {
                 debugLog('等待排位数据元素超时，Cookie 可能无效');
               }
@@ -1954,7 +1954,7 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       for (const selector of selectors) {
         try {
           debugLog(`尝试选择器: ${selector}`)
-          await page.waitForSelector(selector, { timeout: 3000 })
+          await page.waitForSelector(selector, { timeout: 5000 })
           element = await page.$(selector)
           if (element) {
             usedSelector = selector
