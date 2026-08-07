@@ -249,8 +249,12 @@ export function apply(ctx: Context, config: Config) {
   }
   let loginInProgress = false
   let loginPage: any = null  // 保持登录 puppeteer 页面存活，避免 Cookie 跨 session 失效
-  let pendCaptchaPage: any = null  // 等待用户手动完成验证码的页面
-  let pendCaptchaCallback: ((value: boolean) => void) | null = null  // 验证码完成后的回调
+  let captchaState: {  // 文字验证码状态
+    page: any
+    retries: number
+    maxRetries: number
+    loginCredentials: { email: string; password: string }
+  } | null = null
   let lastLoginAttempt = 0
   const LOGIN_RETRY_INTERVAL = 300000 // 5分钟重试间隔
 
@@ -434,8 +438,8 @@ export function apply(ctx: Context, config: Config) {
     log.warn(`[WARN] ${message}`, ...args)
   }
 
-  // 自动登录到CAPCOM ID获取Cookie — 返回 {cookies, page} 或 {needsCaptcha, screenshot, page} 或 null
-  async function performAutoLogin(force: boolean = false): Promise<{ cookies: string; page: any } | { needsCaptcha: true; screenshot: Buffer; page: any } | null> {
+  // 自动登录到CAPCOM ID获取Cookie — 返回 {cookies, page} 或 {needsTextCaptcha, screenshot, retries} 或 null
+  async function performAutoLogin(force: boolean = false): Promise<{ cookies: string; page: any } | { needsTextCaptcha: true; screenshot: Buffer; retries: number } | null> {
     if (!config.capcomEmail || !config.capcomPassword) {
       debugLog('未配置CAPCOM登录信息，跳过自动登录')
       return null
@@ -529,17 +533,11 @@ export function apply(ctx: Context, config: Config) {
                 if (isLoginPage) {
                   debugLog('页面包含登录/注册入口，Cookie 已失效');
                 } else if (isBotChallenge) {
-                  debugLog('检测到机器人验证页面，保存页面等待用户手动完成...');
+                  debugLog('检测到机器人验证，启动文字验证码流程...');
                   const captchaScreenshot = await page.screenshot({ type: 'png' })
-                  pendCaptchaPage = page
+                  captchaState = { page, retries: 3, maxRetries: 3, loginCredentials: { email: config.capcomEmail, password: config.capcomPassword } }
                   loginInProgress = false
-                  setTimeout(() => {
-                    if (pendCaptchaPage === page) {
-                      try { pendCaptchaPage.close() } catch {}
-                      pendCaptchaPage = null
-                    }
-                  }, 30 * 60 * 1000)
-                  return { needsCaptcha: true, screenshot: captchaScreenshot, page }
+                  return { needsTextCaptcha: true, screenshot: captchaScreenshot, retries: 3 }
                 } else {
                   // 没有登录UI，且元素有内容 → 确认登录成功
                   confirmedLoggedIn = true;
@@ -763,20 +761,11 @@ export function apply(ctx: Context, config: Config) {
       await new Promise(resolve => setTimeout(resolve, 5000))
       const postSubmitText = await page.evaluate(() => document.body.innerText.toLowerCase())
       if (/解决挑战|验证您不是机器人|verify you are human|确认码|验证码|cloudflare|challenge/.test(postSubmitText)) {
-        warnLog('检测到验证码，将打开浏览器窗口供用户手动完成...')
+        warnLog('检测到文字验证码，截图发送给用户...')
         const captchaScreenshot = await page.screenshot({ type: 'png' })
-        // ★ 不关闭页面，保存引用等待用户手动解决验证码
-        pendCaptchaPage = page
+        captchaState = { page, retries: 3, maxRetries: 3, loginCredentials: { email: config.capcomEmail, password: config.capcomPassword } }
         loginInProgress = false
-        // 30 分钟超时自动清理
-        setTimeout(() => {
-          if (pendCaptchaPage === page) {
-            try { pendCaptchaPage.close() } catch {}
-            pendCaptchaPage = null
-            if (pendCaptchaCallback) { pendCaptchaCallback(false); pendCaptchaCallback = null }
-          }
-        }, 30 * 60 * 1000)
-        return { needsCaptcha: true, screenshot: captchaScreenshot, page }
+        return { needsTextCaptcha: true, screenshot: captchaScreenshot, retries: 3 }
       }
       try {
         await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 120000 })
@@ -872,8 +861,14 @@ export function apply(ctx: Context, config: Config) {
       loginPage = null
     }
 
-    // 优先使用自动登录获取的Cookie
-    if (config.capcomEmail && config.capcomPassword && !runtimeCookie) {
+    // ★ 如果已经有 Cookie（手动设置或磁盘加载），直接返回，不触发自动登录
+    if (runtimeCookie) {
+      debugLog(`已有 Cookie (长度: ${runtimeCookie.length})，跳过自动登录`)
+      return true
+    }
+
+    // 没有 Cookie 且有自动登录配置 → 尝试自动登录
+    if (config.capcomEmail && config.capcomPassword) {
       debugLog('检测到配置了自动登录但无Cookie，尝试自动登录')
       const result = await performAutoLogin()
       if (result) {
@@ -885,24 +880,7 @@ export function apply(ctx: Context, config: Config) {
       }
     }
 
-    // 如果有配置的Cookie但自动登录账号密码也配置了，定期刷新
-    if (config.capcomEmail && config.capcomPassword && runtimeCookie && config.cookieRefreshInterval > 0) {
-      const now = Date.now()
-      const refreshIntervalMs = config.cookieRefreshInterval * 3600000
-      if (lastLoginAttempt && (now - lastLoginAttempt) > refreshIntervalMs) { // 达到刷新间隔后重新登录
-        debugLog(`Cookie刷新间隔已到（${config.cookieRefreshInterval}小时），尝试重新登录刷新`)
-        const result = await performAutoLogin()
-        if (result) {
-          runtimeCookie = result.cookies
-          loginPage = result.page
-          saveCookieToDisk(runtimeCookie)
-          infoLog('已刷新Cookie，浏览器 session 保持存活')
-          return true
-        }
-      }
-    }
-
-    return !!runtimeCookie
+    return false // 没有 Cookie 可用
   }
 
   function profileUrl(id: string) {
@@ -955,52 +933,132 @@ export function apply(ctx: Context, config: Config) {
     }
   }
 
-  // 检查用户是否已手动完成验证码
-  async function checkCaptchaResolved(): Promise<{ cookies: string; page: any } | null> {
-    if (!pendCaptchaPage) return null
-    try {
-      await pendCaptchaPage.url() // 测试页面是否还活着
-    } catch {
-      pendCaptchaPage = null
-      return null
-    }
-    // 尝试导航到 profile 页验证登录状态
-    try {
-      await pendCaptchaPage.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 15000 })
-      await new Promise(r => setTimeout(r, 3000))
-      const text = await pendCaptchaPage.evaluate(() => document.body.innerText)
-      const html = await pendCaptchaPage.evaluate(() => document.documentElement.outerHTML)
-      const hasCaptcha = /解决挑战|验证您不是机器人|verify you are human|验证码/.test(text)
-      const hasLogin = /登录\s*\/\s*注册/i.test(text)
-      const hasData = /所用角色|段位积分|character_name/.test(text)
+  // 输入验证码并提交，返回结果
+  async function submitCaptchaCode(code: string): Promise<{ cookies: string; page: any } | { retry: boolean; screenshot: Buffer; retries: number } | null> {
+    if (!captchaState) return null
+    const { page } = captchaState
 
-      if (hasCaptcha) {
-        infoLog('验证码尚未完成，请继续在浏览器中操作')
+    try {
+      // 尝试找到验证码输入框（常见选择器）
+      const inputSelectors = [
+        'input[type="text"][name*="captcha"]',
+        'input[type="text"][name*="code"]',
+        'input[type="text"][id*="captcha"]',
+        'input[type="text"][id*="code"]',
+        'input[type="text"][class*="captcha"]',
+        'input[type="text"]:not([type="email"]):not([type="password"]):not([type="hidden"])',
+        'input[name*="answer"]',
+        'input[placeholder*="验证"]',
+        'input[placeholder*="code"]',
+      ]
+      let codeInput: any = null
+      for (const sel of inputSelectors) {
+        try {
+          codeInput = await page.$(sel)
+          if (codeInput) { debugLog(`找到验证码输入框: ${sel}`); break }
+        } catch {}
+      }
+      if (!codeInput) {
+        warnLog('找不到验证码输入框，可能验证码类型已变更')
+        captchaState = null
         return null
       }
-      if (hasLogin && !hasData) {
-        infoLog('登录未成功（页面仍有登录入口），请检查账号密码或重试')
-        try { await pendCaptchaPage.close() } catch {}
-        pendCaptchaPage = null
-        return null
+
+      // 清空并输入验证码
+      await codeInput.click()
+      await new Promise(r => setTimeout(r, 300))
+      await codeInput.evaluate((el: any) => el.value = '')
+      await codeInput.type(code, { delay: 100 })
+      infoLog(`已输入验证码: ${'*'.repeat(code.length)}`)
+
+      // 找提交按钮
+      const submitSelectors = [
+        'button[type="submit"]',
+        'input[type="submit"]',
+        'button[class*="submit"]',
+        'button[class*="continue"]',
+      ]
+      let submitBtn: any = null
+      for (const sel of submitSelectors) {
+        try {
+          submitBtn = await page.$(sel)
+          if (submitBtn) { debugLog(`找到提交按钮: ${sel}`); break }
+        } catch {}
       }
-      if (hasData) {
-        infoLog('验证码已通过，登录成功！')
-        const cookies = await pendCaptchaPage.cookies()
+      if (!submitBtn) {
+        // 尝试按回车
+        await codeInput.press('Enter')
+      } else {
+        await submitBtn.click()
+      }
+
+      // 等 4 秒看结果（页面可能已跳转，用 try 包裹）
+      await new Promise(r => setTimeout(r, 4000))
+      let afterText = ''
+      let currentUrl = ''
+      try {
+        afterText = await page.evaluate(() => document.body.innerText.toLowerCase())
+        currentUrl = page.url()
+      } catch (e: any) {
+        // 页面跳转导致 execution context 销毁 → 登录成功！
+        if (e?.message?.includes('Execution context was destroyed') || e?.message?.includes('detached')) {
+          currentUrl = page.url()
+          debugLog(`页面已跳转 → ${currentUrl}`)
+          if (!currentUrl.includes('login') && !currentUrl.includes('auth')) {
+            infoLog('验证码通过，登录成功！（页面跳转确认）')
+            const cookies = await page.cookies()
+            const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ')
+            if (cookieString) {
+              loginPage = page
+              captchaState = null
+              runtimeCookie = cookieString
+              saveCookieToDisk(runtimeCookie)
+              return { cookies: cookieString, page }
+            }
+          }
+        }
+        // 无法确定，继续走重试逻辑
+        debugLog(`页面状态异常: ${e?.message}`)
+      }
+      const hasCaptcha = /解决挑战|验证您不是机器人|verify you are human|验证码|challenge/.test(afterText)
+      const hasLogin = /登录|sign\s*in/i.test(afterText) && /password|密码/.test(afterText)
+      const hasError = /错误|incorrect|invalid|不正确|无效|请重试|try again/.test(afterText)
+
+      // 如果页面跳转了（不在 login/auth URL 了），可能登录成功
+      if (currentUrl && !currentUrl.includes('login') && !currentUrl.includes('auth')) {
+        debugLog('页面已跳转，检查登录状态...')
+        const cookies = await page.cookies()
         const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ')
-        loginPage = pendCaptchaPage // 转为正式 loginPage
-        pendCaptchaPage = null
-        runtimeCookie = cookieString
-        saveCookieToDisk(runtimeCookie)
-        if (pendCaptchaCallback) { pendCaptchaCallback(true); pendCaptchaCallback = null }
-        return { cookies: cookieString, page: loginPage }
+        if (cookieString) {
+          loginPage = page
+          captchaState = null
+          runtimeCookie = cookieString
+          saveCookieToDisk(runtimeCookie)
+          infoLog('验证码通过，登录成功！')
+          return { cookies: cookieString, page }
+        }
       }
-      infoLog('无法确定登录状态（页面可能还在加载），请稍后再试')
-      return null
+
+      // 验证码错误，检查重试次数
+      captchaState.retries--
+      debugLog(`验证码可能错误，剩余重试: ${captchaState.retries}`)
+
+      if (captchaState.retries <= 0) {
+        warnLog('验证码重试次数已用完')
+        try { await page.close() } catch {}
+        captchaState = null
+        return null
+      }
+
+      // 重试：重新截图
+      const newScreenshot = await page.screenshot({ type: 'png' })
+      infoLog(`验证码错误（${hasError ? '页面提示错误' : '未成功跳转'}），发送新截图`)
+      return { retry: true, screenshot: newScreenshot, retries: captchaState.retries }
+
     } catch (e: any) {
-      warnLog('验证码检查失败:', e?.message)
-      try { await pendCaptchaPage.close() } catch {}
-      pendCaptchaPage = null
+      warnLog('验证码输入失败:', e?.message)
+      try { await page.close() } catch {}
+      captchaState = null
       return null
     }
   }
@@ -4951,10 +5009,10 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
         return '登录正在进行中，请稍后再试'
       }
 
-      // 如果之前有等待验证码的页面，先关掉
-      if (pendCaptchaPage) {
-        try { await pendCaptchaPage.close() } catch {}
-        pendCaptchaPage = null
+      // 如果之前有验证码状态，先清掉
+      if (captchaState) {
+        try { await captchaState.page.close() } catch {}
+        captchaState = null
       }
 
       try {
@@ -4972,10 +5030,9 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
           return '❌ 登录失败，请检查配置的邮箱密码是否正确，或稍后重试'
         }
 
-        if ('needsCaptcha' in result) {
-          // 需要人工验证码：发送截图，告诉用户去浏览器手动操作
+        if ('needsTextCaptcha' in result) {
           await session?.send(h.image(result.screenshot, 'image/png'))
-          return '⚠️ Capcom 要求人工验证，请查看截图。\n\n在浏览器窗口中手动完成验证码后，发送「SF6继续」完成登录。\n（30 分钟内有效）'
+          return `⚠️ 检测到验证码，请查看上方截图。\n\n输入「SF6验证码 <验证码>」来完成登录（剩余 ${result.retries} 次机会）`
         }
 
         // 登录成功
@@ -4988,24 +5045,38 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       }
     })
 
-  ctx.command('SF6继续', '完成验证码后继续登录流程')
-    .action(async ({ session }) => {
-      if (!pendCaptchaPage) {
-        return '当前没有等待完成的验证码。请先使用「SF6登录」触发登录流程。'
+  ctx.command('SF6验证码 <code>', '输入验证码完成登录')
+    .action(async ({ session }, code) => {
+      if (!captchaState) {
+        return '当前没有待输入的验证码。请先使用「SF6登录」触发登录流程。'
+      }
+      if (!code?.trim()) {
+        return '请输入验证码，格式：SF6验证码 <验证码>'
       }
 
-      infoLog(`用户 ${session?.userId} 请求检查验证码状态`)
-      await session?.send('🔍 正在检查验证码是否已完成...')
+      infoLog(`用户 ${session?.userId} 输入验证码: ${'*'.repeat(code.trim().length)}`)
 
-      const result = await checkCaptchaResolved()
+      const result = await submitCaptchaCode(code.trim())
 
       if (!result) {
-        return '⏳ 验证码似乎尚未完成，请在浏览器窗口中继续操作。\n完成后再次发送「SF6继续」。'
+        if (!captchaState) {
+          return '❌ 验证失败，验证码可能错误次数过多。请重新使用「SF6登录」。'
+        }
+        return '❌ 验证失败，验证码输入框可能已变更。请重新使用「SF6登录」。'
       }
 
-      runtimeCookie = result.cookies
-      saveCookieToDisk(runtimeCookie)
-      return '✅ 验证码已通过，登录成功！Cookie 已更新（已自动保存，重启不丢）。'
+      if ('cookies' in result) {
+        runtimeCookie = result.cookies
+        saveCookieToDisk(runtimeCookie)
+        return '✅ 验证码正确，登录成功！Cookie 已更新（已自动保存，重启不丢）。'
+      }
+
+      if (result.retry) {
+        await session?.send(h.image(result.screenshot, 'image/png'))
+        return `❌ 验证码错误，请查看新的截图。剩余 ${result.retries} 次机会。\n输入「SF6验证码 <验证码>」重试。`
+      }
+
+      return '❌ 未知错误，请重试。'
     })
 
   ctx.command('SF6设置Cookie <cookie:text>', '手动设置 Cookie（手机友好，重启不丢）')
@@ -5013,6 +5084,9 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       if (!cookie?.trim()) {
         return '用法：SF6设置Cookie <cookie字符串>\n\n获取 Cookie 的方法见：\nhttps://github.com/SixFlowers/koishi-plugin-streetfighter6-search/blob/main/tools/cookie-extractor.html'
       }
+      // 清理之前的验证码状态和登录页面
+      if (captchaState) { try { await captchaState.page.close() } catch {}; captchaState = null }
+      if (loginPage) { try { await loginPage.close() } catch {}; loginPage = null }
       const trimmed = cookie.trim()
       runtimeCookie = trimmed
       saveCookieToDisk(trimmed)
