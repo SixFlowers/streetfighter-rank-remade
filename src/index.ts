@@ -483,8 +483,8 @@ export function apply(ctx: Context, config: Config) {
       // 快速检查主页是否已登录（用 domcontentloaded 而不是 networkidle2，更快）
       debugLog('快速检查主页登录状态...')
       await preSetConsentCookies(page)
-      await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'domcontentloaded', timeout: 60000 });
-      await new Promise(resolve => setTimeout(resolve, 3000))
+      await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+      await new Promise(resolve => setTimeout(resolve, 2000))
       const mainPageHtml = await page.evaluate(() => document.documentElement.outerHTML);
 
       // 只有非常明确有 profile 链接 + 无登录 UI 才认为已登录
@@ -501,12 +501,12 @@ export function apply(ctx: Context, config: Config) {
             // ★ 正向确认登录：导航到 profile 页，等待真正的排位数据加载
             debugLog('导航到 profile 页面，等待排位数据加载以确认登录有效...');
             try {
-              await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 60000 });
+              await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 30000 });
               let confirmedLoggedIn = false;
 
               // 第一步：等待排位数据元素出现
               try {
-                await page.waitForSelector('[class*="character_character_status"], [class*="status_name"], [class*="character_name"]', { timeout: 30000 });
+                await page.waitForSelector('[class*="character_character_status"], [class*="status_name"], [class*="character_name"]', { timeout: 15000 });
               } catch {
                 debugLog('等待排位数据元素超时，Cookie 可能无效');
               }
@@ -595,7 +595,7 @@ export function apply(ctx: Context, config: Config) {
       // 第一步：直接访问登录页面
       const loginUrl = `${config.baseUrl}/${config.locale}/auth/loginep?redirect_url=/`
       debugLog(`直接访问登录页面: ${loginUrl}`)
-      await page.goto(loginUrl, { waitUntil: 'networkidle2', timeout: 120000 })
+      await page.goto(loginUrl, { waitUntil: 'networkidle2', timeout: 60000 })
 
       // ★ 检查是否已登录（登录页可能直接跳转回 Buckler 主页）
       {
@@ -783,7 +783,7 @@ export function apply(ctx: Context, config: Config) {
         return { needsTextCaptcha: true, screenshot: captchaScreenshot, retries: 3 }
       }
       try {
-        await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 120000 })
+        await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 60000 })
       } catch (e) {
         debugLog('等待导航超时，开始诊断失败原因...')
 
@@ -835,7 +835,7 @@ export function apply(ctx: Context, config: Config) {
       // 访问Buckler页面确保获得完整的Cookie
       debugLog('访问Buckler确保获得完整Cookie...')
       try {
-        await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'networkidle2', timeout: 120000 })
+        await page.goto(`${config.baseUrl}/${config.locale}/`, { waitUntil: 'networkidle2', timeout: 60000 })
       } catch (e) {
         debugLog('访问Buckler页面失败，但继续尝试获取Cookie...')
       }
@@ -2142,7 +2142,7 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       const profile = profileUrl(id)
       debugLog(`导航到个人资料页: ${profile}`)
       await preSetConsentCookies(page)
-      await page.goto(profile, { waitUntil: 'domcontentloaded', timeout: 120000 })
+      await page.goto(profile, { waitUntil: 'domcontentloaded', timeout: 60000 })
       await acceptCookiesIfPresent(page)
       await new Promise(r => setTimeout(r, 1000))
       await debugLogPlayPageStructure(page, '排位查询-profile后')
@@ -2210,7 +2210,7 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
           const play = playUrl(id)
           debugLog(`跳转到play页: ${play}`)
           await preSetConsentCookies(page)
-          await page.goto(play, { waitUntil: 'domcontentloaded', timeout: 120000 })
+          await page.goto(play, { waitUntil: 'domcontentloaded', timeout: 60000 })
           await acceptCookiesIfPresent(page)
         }
       } catch (e) {
@@ -2432,7 +2432,7 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       const profile = profileUrl(id)
       debugLog(`导航到个人资料页: ${profile}`)
       await preSetConsentCookies(page)
-      await page.goto(profile, { waitUntil: 'domcontentloaded', timeout: 120000 })
+      await page.goto(profile, { waitUntil: 'domcontentloaded', timeout: 60000 })
       await acceptCookiesIfPresent(page)
       await new Promise(r => setTimeout(r, 1000))
 
@@ -2497,7 +2497,7 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
             const play = playUrl(id)
             debugLog(`跳转到play页: ${play}`)
             await preSetConsentCookies(page)
-            await page.goto(play, { waitUntil: 'domcontentloaded', timeout: 120000 })
+            await page.goto(play, { waitUntil: 'domcontentloaded', timeout: 60000 })
             await acceptCookiesIfPresent(page)
             await new Promise(r => setTimeout(r, 1000))
           }
@@ -2819,7 +2819,7 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       await preSetConsentCookies(page)
       await page.goto(url, {
         waitUntil: 'domcontentloaded',
-        timeout: 120000
+        timeout: 60000
       })
       await acceptCookiesIfPresent(page)
       debugLog('页面导航完成，等待内容加载')
