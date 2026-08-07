@@ -439,7 +439,7 @@ export function apply(ctx: Context, config: Config) {
 
     infoLog('开始自动登录 CAPCOM ID...')
 
-    const page = await ctx.puppeteer.page()
+    let page = await ctx.puppeteer.page()
 
     try {
       // 设置浏览器环境
@@ -512,14 +512,16 @@ export function apply(ctx: Context, config: Config) {
                 loginInProgress = false;
                 return { cookies: cookieString, page };
               }
-              // 验证未通过 → 继续执行标准登录流程
-              debugLog('Cookie 验证未通过，执行标准登录流程...');
+              // ★ 验证未通过 → 关闭当前页面，开新页面做完整登录（避免旧 session 的 bot 标记影响）
+              debugLog('Cookie 验证未通过，关闭当前页面，开新页面执行标准登录流程...');
+              try { await page.close() } catch {}
             } catch (e: any) {
               if (String(e?.message).includes('机器人验证')) {
                 loginInProgress = false;
                 return null;
               }
-              debugLog(`Cookie 验证导航失败 (${e?.message})，执行标准登录流程...`);
+              debugLog(`Cookie 验证导航失败 (${e?.message})，关闭当前页面，开新页面执行标准登录流程...`);
+              try { await page.close() } catch {}
             }
           } else {
             debugLog('虽检测到登录状态，但未能获取到有效Cookie，继续执行标准登录流程...');
@@ -528,6 +530,16 @@ export function apply(ctx: Context, config: Config) {
         debugLog('未检测到登录状态，执行标准登录流程...');
       }
 
+
+      // ★ 如果验证失败关闭了旧页面，开一个全新的浏览器页面做登录
+      try {
+        await page.url(); // 测试旧页面是否还活着
+      } catch {
+        debugLog('旧页面已关闭，创建全新浏览器页面进行登录（避免旧 session 的 bot 标记）');
+        page = await ctx.puppeteer.page();
+        await page.setUserAgent(config.userAgent);
+        await page.setViewport({ width: 1920, height: 1080 });
+      }
 
       // 第一步：直接访问登录页面
       const loginUrl = `${config.baseUrl}/${config.locale}/auth/loginep?redirect_url=/`
@@ -692,8 +704,16 @@ export function apply(ctx: Context, config: Config) {
         await passwordInput.press('Enter')
       }
 
-      // 等待登录完成并跳转
+      // 等待登录完成并跳转（先检查是否有验证码，不要傻等 2 分钟）
       debugLog('等待登录完成...')
+      // 快速检查：提交后 5 秒内看页面有没有验证码/挑战
+      await new Promise(resolve => setTimeout(resolve, 5000))
+      const postSubmitText = await page.evaluate(() => document.body.innerText.toLowerCase())
+      if (/解决挑战|验证您不是机器人|verify you are human|确认码|验证码|cloudflare|challenge/.test(postSubmitText)) {
+        warnLog('CAPCOM 登录页面要求人工验证（验证码/机器人检测），自动登录无法完成。')
+        warnLog('解决方法：在浏览器中手动登录 https://www.streetfighter.com/6/buckler/，获取 Cookie 后粘贴到插件配置的 Cookie 字段中')
+        throw new Error('CAPCOM 登录要求人工验证码，请使用手动 Cookie 方式配置登录（在浏览器登录后获取 Cookie 粘贴到配置中）')
+      }
       try {
         await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 120000 })
       } catch (e) {

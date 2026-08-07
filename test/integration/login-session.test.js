@@ -21,16 +21,17 @@ test('v0.5.0 — performAutoLogin 返回 {cookies, page} 而非字符串', () =>
 });
 
 test('v0.5.0 — performAutoLogin 的 finally 不再关闭页面', () => {
-  // The finally block should not have page.close()
-  // Find the catch block - it's the only place with page.close()
+  // page.close() should NOT appear in a finally block (it was removed in v0.5.0)
+  // It's OK for page.close() to appear in catch blocks and verification failure paths
   const fnMatch = compiledCode.match(/function performAutoLogin[\s\S]*?^  \}/m);
   if (!fnMatch) throw new Error('performAutoLogin not found');
   const fnBody = fnMatch[0];
-  // page.close should only appear in catch (login失败), not in finally
-  const closeOccurrences = (fnBody.match(/page\.close/g) || []).length;
-  // page.close should only appear in error paths: catch block + bot challenge detection
-  assert.ok(closeOccurrences <= 2,
-    `page.close should appear at most twice (catch block + bot detection), found ${closeOccurrences}`);
+  // Check: no page.close() in finally blocks
+  const finallyIdx = fnBody.lastIndexOf('finally');
+  const finallyBlock = finallyIdx > -1 ? fnBody.substring(finallyIdx) : '';
+  const hasCloseInFinally = finallyBlock.includes('page.close');
+  assert.ok(!hasCloseInFinally,
+    'page.close() should not be in the finally block of performAutoLogin');
 });
 
 test('v0.5.0 — fetchHtml 在 loginPage 存在时使用 puppeteer', () => {
