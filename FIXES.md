@@ -1,0 +1,91 @@
+# 修复文档 (FIXES.md)
+
+本文档记录每次修复的根因、方案、验证方法和回滚步骤。
+
+---
+
+## v0.4.8 (2026-08-07) — 自动登录 Cookie 有效性验证
+
+### 症状
+自动登录成功获取 Cookie 后，查询玩家数据时服务器返回 `403 Forbidden`，截图显示登录页面而非玩家数据。
+
+### 根因
+`performAutoLogin()` 在检测到"已登录状态"时直接复用 puppeteer 浏览器中缓存的旧 Cookie，**没有验证 Cookie 是否仍然有效**。puppeteer 浏览器的主页可能因为有残留 session 而显示"已登录"，但这些旧 Cookie 实际已过期，无法通过 Capcom 服务器的数据 API 鉴权。
+
+### 修复
+在 `src/index.ts` 的 `performAutoLogin()` 中，获取"已登录"Cookie 后增加验证步骤：
+1. 用获取到的 Cookie 导航到一个需要登录的 profile 页面
+2. 检查页面内容是否跳转到了登录页
+3. 如果 Cookie 有效 → 返回
+4. 如果 Cookie 失效 → 继续执行完整登录流程（输入邮箱密码重新登录）
+
+### 验证
+```bash
+npm test  # 检查 "profile/3673694992" 和 "Cookie.*已失效" 在编译产物中存在
+```
+
+日志中应看到 `Cookie 验证有效` 或 `Cookie 已失效...需要重新登录` 而不是直接返回旧 Cookie。
+
+### 回滚
+```bash
+git revert d4c6dea
+npm run build
+npm version patch
+npm publish
+```
+或者手动在 `performAutoLogin()` 的 `if (cookieString)` 分支中删除验证逻辑，恢复为直接 `return cookieString;`。
+
+---
+
+## v0.4.7 (2026-08-07) — Marketplace 元数据解析崩溃
+
+### 症状
+Koishi 控制台安装插件后报 `Cannot convert undefined or null to object` 错误，插件显示为禁用状态（`~streetfighter6-search`），从未被加载。
+
+### 根因
+`package.json` 中 `koishi.description` 只定义了 `zh`（中文）但没有 `en`（英文）。Koishi marketplace 在处理插件元数据时尝试读取 `koishi.description.en`，结果为 `undefined`，后续代码尝试对 `undefined` 执行对象操作（如 `Object.keys()`），导致崩溃。
+
+### 修复
+在 `package.json` 的 `koishi.description` 中补充 `en` 字段。
+
+### 验证
+```bash
+node -e "const p=require('./package.json'); console.log(p.koishi.description.en)"
+```
+应输出非空英文描述。
+
+### 回滚
+```bash
+git revert 4135ed4
+npm run build
+npm version patch
+npm publish
+```
+或手动删除 `package.json` 中 `koishi.description.en` 字段。
+
+---
+
+## v0.4.6 (2026-08-07) — 构建脚本文件名不匹配
+
+### 症状
+`npm run build` 报错 `Cannot find module '...build.mjs'`，插件无法构建。
+
+### 根因
+构建脚本实际文件名为 `build.cjs`（使用 CommonJS `require('esbuild')` 语法），但 `package.json` 的 `scripts.build` 和 `scripts.prepublishOnly` 引用了不存在的 `build.mjs`。v0.4.5 提交时文件已被命名为 `.cjs`，但 `package.json` 未同步更新。
+
+### 修复
+在 `package.json` 中将 `build.mjs` 改为 `build.cjs`（第 10、11 行）。
+
+### 验证
+```bash
+npm run build  # 应正常完成，无报错
+node -e "const p=require('./lib/index.js'); console.log(p.name)"  # 应输出 streetfighter6-search
+```
+
+### 回滚
+```bash
+git revert 986a3ad
+npm run build
+npm version patch
+npm publish
+```

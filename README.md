@@ -125,6 +125,24 @@
 
 ## 更新日志
 
+- **v0.4.8 (2026-08-07)**
+  - **修复**: 自动登录在检测到旧 Cookie 时跳过验证直接使用，导致查询返回 403。现在获取"已登录"Cookie 后会导航到 profile 页面验证有效性，无效则执行完整登录流程
+
+- **v0.4.7 (2026-08-07)**
+  - **修复**: `koishi.description` 缺少 `en`（英文）字段导致 marketplace 元数据解析崩溃（`Cannot convert undefined or null to object`），插件无法在控制台中启用
+
+- **v0.4.6 (2026-08-07)**
+  - **修复**: 构建脚本 `package.json` 中引用 `build.mjs` 但实际文件为 `build.cjs`，导致 `npm run build` 失败
+
+- **v0.4.5 (2026-08-07)**
+  - **修复**: 从源码重建，正确外部化 koishi 依赖
+
+- **v0.4.4 (2026-08-07)**
+  - **修复**: esbuild 打包 koishi 内核导致插件加载崩溃
+
+- **v0.4.3 (2026-08-07)**
+  - **文档**: 补充 README 更新日志
+
 - **v0.4.2 (2026-08-07)**
   - **修复**: esbuild 编译导致 module.exports 死代码，插件无法加载的问题
   - **修改**: 插件标识名改为 `streetfighter6-search`
