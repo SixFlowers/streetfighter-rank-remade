@@ -4,6 +4,37 @@
 
 ---
 
+## v0.5.0 (2026-08-07) — 重构：登录 session 保持 + 正向确认
+
+### 症状
+自动登录成功，但查询时 puppeteer 截图和 HTTP 请求都显示登录页面（"登录 / 注册"）。旧 Cookie 在同一个浏览器 tab 里验证通过，但一到新 tab/HTTP 请求就失效。
+
+### 根因
+**二重问题**：
+1. `performAutoLogin` 登录后立即 `page.close()` 关闭浏览器页面。puppeteer 的 session cookies 随页面销毁而失效。后续新开的 puppeteer 页面和 `ctx.http.get()` HTTP 请求拿到的是已经死掉的 Cookie 字符串。
+2. 验证逻辑只检查"不是登录页"（负向确认），但没检查"真的有排位数据"（正向确认）。session cookies 有时能让页面看起来"已登录"但实际数据请求会返回 403。
+
+### 修复
+1. **`performAutoLogin` 不再关闭页面**：返回 `{cookies, page}` 对象，调用方通过 `loginPage` 变量持有这个页面
+2. **`fetchHtml` 优先用存活页面**：如果 `loginPage` 存在，用它导航获取 HTML 代替 `ctx.http.get()`
+3. **`takeScreenshot` 复用 `loginPage`**：同一个 browser session 内截图，避免 Cookie 跨 session 失效
+4. **正向确认登录**：验证时用 `waitForSelector('[class*="status_name"], [class*="character_name"]')` 等待真正的排位数据元素出现，再额外检查页面文本不含"登录 / 注册"
+5. **新增 `closeLoginPage()`**：命令结束时清理浏览器资源
+
+### 验证
+```bash
+npm test  # 11 tests
+```
+日志中应看到 `登录验证通过（已确认页面包含排位数据），保持浏览器 session 存活`
+
+### 回滚
+```bash
+git revert <commit-hash>
+npm run build && npm version patch && npm publish
+```
+
+---
+
 ## v0.4.9 (2026-08-07) — 修复 `looksLikeLoginPage` 对 profile 页面的误判
 
 ### 症状

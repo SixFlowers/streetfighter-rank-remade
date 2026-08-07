@@ -125,6 +125,10 @@
 
 ## 更新日志
 
+- **v0.5.0 (2026-08-07)**
+  - **重大重构**: 修复登录 Cookie 跨 session 失效问题。`performAutoLogin` 不再关闭 puppeteer 页面，改为保持浏览器 session 存活，后续查询直接复用同一页面获取 HTML 和截图
+  - **改进**: 登录验证改为正向确认——等待页面出现真正的排位数据元素（`status_name`/`character_name`），而不是仅检查"没有登录按钮"
+
 - **v0.4.9 (2026-08-07)**
   - **修复**: `looksLikeLoginPage()` 的 `hasProfileContent` 正则匹配了 URL 中的 `profile` 关键词，导致 profile 页面永远被误判为"非登录页"，Cookie 验证步骤形同虚设。改为只匹配"所用角色"、"段位积分"等真实排位内容
 

@@ -226,6 +226,7 @@ export function apply(ctx: Context, config: Config) {
 
   let runtimeCookie = (config.cookie?.trim() || process.env.SF6_COOKIE || '').trim()
   let loginInProgress = false
+  let loginPage: any = null  // 保持登录 puppeteer 页面存活，避免 Cookie 跨 session 失效
   let lastLoginAttempt = 0
   const LOGIN_RETRY_INTERVAL = 300000 // 5分钟重试间隔
 
@@ -409,8 +410,8 @@ export function apply(ctx: Context, config: Config) {
     log.warn(`[WARN] ${message}`, ...args)
   }
 
-  // 自动登录到CAPCOM ID获取Cookie
-  async function performAutoLogin(force: boolean = false): Promise<string | null> {
+  // 自动登录到CAPCOM ID获取Cookie — 返回 {cookies, page} 以便后续复用浏览器 session
+  async function performAutoLogin(force: boolean = false): Promise<{ cookies: string; page: any } | null> {
     if (!config.capcomEmail || !config.capcomPassword) {
       debugLog('未配置CAPCOM登录信息，跳过自动登录')
       return null
@@ -462,21 +463,34 @@ export function apply(ctx: Context, config: Config) {
             .join('; ');
 
           if (cookieString) {
-            // 验证 Cookie 是否真正有效：访问一个需要登录的页面
-            debugLog('导航到 profile 页面验证 Cookie 是否有效...');
+            // ★ 正向确认登录：导航到 profile 页，等待真正的排位数据元素出现
+            debugLog('导航到 profile 页面，等待排位数据加载以确认登录有效...');
             try {
-              await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'networkidle2', timeout: 30000 });
-              const verifyHtml = await page.evaluate(() => document.documentElement.outerHTML);
-              if (looksLikeLoginPage(verifyHtml)) {
-                debugLog('Cookie 已失效（profile 页面跳转到登录页），需要重新登录');
-                // 继续执行标准登录流程
-              } else {
-                infoLog('Cookie 验证有效，已处于登录状态，成功获取Cookie');
-                return cookieString;
+              await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 30000 });
+              // 关键：等待页面出现真实的排位数据（角色名、段位积分等），而不只是"没有登录按钮"
+              let confirmedLoggedIn = false;
+              try {
+                await page.waitForSelector('[class*="character_character_status"], [class*="status_name"], [class*="character_name"]', { timeout: 15000 });
+                // 进一步确认：页面内容不含「登录」按钮（防止误判缓存的骨架屏）
+                const pageText = await page.evaluate(() => document.body.innerText);
+                if (/登录\s*\/\s*注册|Sign\s*In/i.test(pageText)) {
+                  debugLog('页面包含登录/注册入口，Cookie 已失效');
+                } else {
+                  confirmedLoggedIn = true;
+                }
+              } catch {
+                debugLog('等待排位数据元素超时，Cookie 无效或页面结构已变更');
               }
+
+              if (confirmedLoggedIn) {
+                infoLog('登录验证通过（已确认页面包含排位数据），保持浏览器 session 存活');
+                loginInProgress = false;
+                return { cookies: cookieString, page };
+              }
+              // 验证未通过 → 继续执行标准登录流程
+              debugLog('Cookie 验证未通过，执行标准登录流程...');
             } catch (e: any) {
-              debugLog(`Cookie 验证失败 (${e?.message})，需要重新登录`);
-              // 继续执行标准登录流程
+              debugLog(`Cookie 验证导航失败 (${e?.message})，执行标准登录流程...`);
             }
           } else {
             debugLog('虽检测到登录状态，但未能获取到有效Cookie，继续执行标准登录流程...');
@@ -716,31 +730,39 @@ export function apply(ctx: Context, config: Config) {
         .join('; ')
 
       if (cookieString) {
-        infoLog('自动登录成功，已获取Cookie')
+        infoLog('自动登录成功，已获取Cookie，保持浏览器 session 存活')
         debugLog(`获得Cookie长度: ${cookieString.length}`)
-        return cookieString
+        loginInProgress = false
+        return { cookies: cookieString, page }
       } else {
         throw new Error('登录完成但未获取到有效Cookie')
       }
 
     } catch (e: any) {
       warnLog('自动登录失败:', e?.message)
-      return null
-    } finally {
       loginInProgress = false
-      await page.close()
+      // 登录失败关闭页面避免泄漏
+      try { await page.close() } catch {}
+      return null
     }
   }
 
   // 检查并更新Cookie
   async function ensureValidCookie(): Promise<boolean> {
+    // 如果 loginPage 还活着先关掉（避免重复登录时页面泄漏）
+    if (loginPage) {
+      try { await loginPage.close() } catch {}
+      loginPage = null
+    }
+
     // 优先使用自动登录获取的Cookie
     if (config.capcomEmail && config.capcomPassword && !runtimeCookie) {
       debugLog('检测到配置了自动登录但无Cookie，尝试自动登录')
-      const newCookie = await performAutoLogin()
-      if (newCookie) {
-        runtimeCookie = newCookie
-        infoLog('已通过自动登录更新Cookie')
+      const result = await performAutoLogin()
+      if (result) {
+        runtimeCookie = result.cookies
+        loginPage = result.page
+        infoLog('已通过自动登录更新Cookie，浏览器 session 保持存活')
         return true
       }
     }
@@ -751,10 +773,11 @@ export function apply(ctx: Context, config: Config) {
       const refreshIntervalMs = config.cookieRefreshInterval * 3600000
       if (lastLoginAttempt && (now - lastLoginAttempt) > refreshIntervalMs) { // 达到刷新间隔后重新登录
         debugLog(`Cookie刷新间隔已到（${config.cookieRefreshInterval}小时），尝试重新登录刷新`)
-        const newCookie = await performAutoLogin()
-        if (newCookie) {
-          runtimeCookie = newCookie
-          infoLog('已刷新Cookie')
+        const result = await performAutoLogin()
+        if (result) {
+          runtimeCookie = result.cookies
+          loginPage = result.page
+          infoLog('已刷新Cookie，浏览器 session 保持存活')
           return true
         }
       }
@@ -786,17 +809,41 @@ export function apply(ctx: Context, config: Config) {
     return headers
   }
 
+  // 使用存活的 puppeteer 页面获取 HTML（避免 Cookie 跨 session 失效）
+  async function fetchPageHtml(url: string): Promise<string> {
+    if (!loginPage) throw new Error('loginPage is null')
+    debugLog('使用 Puppeteer 页面获取 HTML:', url)
+    await loginPage.goto(url, { waitUntil: 'domcontentloaded', timeout: HTTP_TIMEOUT })
+    const html = await loginPage.evaluate(() => document.documentElement.outerHTML)
+    debugLog(`Puppeteer HTML 获取完成，${html.length} 字符`)
+    return html
+  }
+
+  // 清理登录页面（命令结束时调用）
+  async function closeLoginPage() {
+    if (loginPage) {
+      try { await loginPage.close() } catch {}
+      loginPage = null
+    }
+  }
+
   async function fetchHtml(url: string): Promise<string> {
     debugLog('开始请求页面', url)
 
     // 确保有有效的Cookie
     await ensureValidCookie()
 
+    // ★ 如果有存活的登录页面，直接用 puppeteer 获取（不经过 ctx.http）
+    if (loginPage) {
+      debugLog('使用存活的 Puppeteer 页面代替 ctx.http 获取数据')
+      return await fetchPageHtml(url)
+    }
+
     try {
       const startTime = Date.now()
       const html = await ctx.http.get(url, { headers: buildHeaders(), timeout: HTTP_TIMEOUT })
       const endTime = Date.now()
-      debugLog(`页面请求完成，耗时 ${endTime - startTime}ms，页面大小 ${html.length} 字符`)
+      debugLog(`HTTP 请求完成，耗时 ${endTime - startTime}ms，页面大小 ${html.length} 字符`)
       return html
     } catch (e: any) {
       const body = e?.response?.data
@@ -1497,13 +1544,32 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       return cached
     }
 
-    // 检查是否有 puppeteer 服务
     if (!ctx.puppeteer) {
       throw new Error('需要安装 puppeteer 服务才能使用截图功能。请安装 koishi-plugin-puppeteer。')
     }
 
     debugLog(`开始截图流程: ${id}`)
     const url = profileUrl(id)
+
+    // ★ 如果有存活的 loginPage，直接复用它（保持 browser session）
+    if (loginPage) {
+      debugLog('复用登录页面进行截图，避免 Cookie 丢失')
+      try {
+        await loginPage.goto(url, { waitUntil: 'domcontentloaded', timeout: HTTP_TIMEOUT })
+        await acceptCookiesIfPresent(loginPage)
+        await new Promise(resolve => setTimeout(resolve, 3000))
+        const el = await loginPage.$('body')
+        if (el) {
+          const screenshot = await el.screenshot({ type: 'png' })
+          screenshotCache.set(cacheKey, screenshot)
+          infoLog(`成功完成截图并缓存: ${id}`)
+          return screenshot
+        }
+      } catch (e: any) {
+        debugLog(`使用 loginPage 截图失败: ${e?.message}，回退到新页面`)
+      }
+    }
+
     const page = await ctx.puppeteer.page()
     
     try {
@@ -3349,7 +3415,10 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
           }
 
           infoLog(`排位查询完成`)
-          
+
+          // ★ 清理登录页面（避免浏览器 session 泄漏）
+          await closeLoginPage()
+
           // 撤回等待消息
           if (waitingMessageId && session?.bot?.deleteMessage && session?.channelId) {
             try {
@@ -3402,7 +3471,9 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
           
         } catch (e: any) {
           warnLog('查询失败:', e?.message)
-          
+          // 清理登录页面
+          await closeLoginPage()
+
           // 撤回等待消息
           if (waitingMessageId && session?.bot?.deleteMessage && session?.channelId) {
             try {
