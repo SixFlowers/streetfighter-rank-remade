@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-streetfighter6-search",
   "description": "一个用于查询《街头霸王6》玩家数据的 Koishi 插件，支持排位查询、胜率分析、战斗记录截图、玩家搜索、绑定ID、帧数查询、招式查询和网页截图功能",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "main": "lib/index.js",
   "files": [
     "lib"

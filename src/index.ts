@@ -455,15 +455,29 @@ export function apply(ctx: Context, config: Config) {
       const isLoggedIn = !looksLikeLoginPage(mainPageHtml) && /profile\/\d+/.test(mainPageHtml);
 
       if (isLoggedIn) {
-          debugLog('检测到已登录状态，直接获取Cookie');
+          debugLog('检测到已登录状态，尝试验证Cookie有效性...');
           const cookies = await page.cookies();
           const cookieString = cookies
             .map(cookie => `${cookie.name}=${cookie.value}`)
             .join('; ');
 
           if (cookieString) {
-            infoLog('已处于登录状态，成功获取Cookie');
-            return cookieString;
+            // 验证 Cookie 是否真正有效：访问一个需要登录的页面
+            debugLog('导航到 profile 页面验证 Cookie 是否有效...');
+            try {
+              await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'networkidle2', timeout: 30000 });
+              const verifyHtml = await page.evaluate(() => document.documentElement.outerHTML);
+              if (looksLikeLoginPage(verifyHtml)) {
+                debugLog('Cookie 已失效（profile 页面跳转到登录页），需要重新登录');
+                // 继续执行标准登录流程
+              } else {
+                infoLog('Cookie 验证有效，已处于登录状态，成功获取Cookie');
+                return cookieString;
+              }
+            } catch (e: any) {
+              debugLog(`Cookie 验证失败 (${e?.message})，需要重新登录`);
+              // 继续执行标准登录流程
+            }
           } else {
             debugLog('虽检测到登录状态，但未能获取到有效Cookie，继续执行标准登录流程...');
           }
