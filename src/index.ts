@@ -597,6 +597,21 @@ export function apply(ctx: Context, config: Config) {
       debugLog(`直接访问登录页面: ${loginUrl}`)
       await page.goto(loginUrl, { waitUntil: 'networkidle2', timeout: 120000 })
 
+      // ★ 检查是否已登录（登录页可能直接跳转回 Buckler 主页）
+      {
+        const afterLoginRedirect = page.url()
+        if (afterLoginRedirect.includes('status=login') || (afterLoginRedirect.includes('streetfighter.com') && !afterLoginRedirect.includes('auth.cid.capcom.com') && !afterLoginRedirect.includes('/auth/'))) {
+          infoLog('登录页面已自动跳转到 Buckler 主页（说明此前已登录），直接获取 Cookie')
+          const cookies = await page.cookies()
+          const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ')
+          if (cookieString) {
+            infoLog('成功获取已有登录 Cookie')
+            loginInProgress = false
+            return { cookies: cookieString, page }
+          }
+        }
+      }
+
       // 等待页面加载完成，然后检查当前页面内容
       debugLog('分析登录页面结构...')
       const currentUrl = page.url()
@@ -1004,7 +1019,9 @@ export function apply(ctx: Context, config: Config) {
         if (e?.message?.includes('Execution context was destroyed') || e?.message?.includes('detached')) {
           currentUrl = page.url()
           debugLog(`页面已跳转 → ${currentUrl}`)
-          if (!currentUrl.includes('login') && !currentUrl.includes('auth')) {
+          // status=login 是 Capcom 登录成功的标志；跳回 buckler 域名也是成功的
+          const isSuccess = currentUrl.includes('status=login') || (currentUrl.includes('streetfighter.com') && !currentUrl.includes('auth.cid.capcom.com'))
+          if (isSuccess) {
             infoLog('验证码通过，登录成功！（页面跳转确认）')
             const cookies = await page.cookies()
             const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ')
@@ -1024,8 +1041,9 @@ export function apply(ctx: Context, config: Config) {
       const hasLogin = /登录|sign\s*in/i.test(afterText) && /password|密码/.test(afterText)
       const hasError = /错误|incorrect|invalid|不正确|无效|请重试|try again/.test(afterText)
 
-      // 如果页面跳转了（不在 login/auth URL 了），可能登录成功
-      if (currentUrl && !currentUrl.includes('login') && !currentUrl.includes('auth')) {
+      // 如果页面跳转了（status=login 或回到 buckler 域名），登录成功
+      const isAlreadyLoggedIn = currentUrl && (currentUrl.includes('status=login') || (currentUrl.includes('streetfighter.com') && !currentUrl.includes('auth.cid.capcom.com')))
+      if (isAlreadyLoggedIn) {
         debugLog('页面已跳转，检查登录状态...')
         const cookies = await page.cookies()
         const cookieString = cookies.map(c => `${c.name}=${c.value}`).join('; ')
@@ -5133,15 +5151,32 @@ function parsePlayerSearchResults(html: string): PlayerSearchResult[] {
       return `🔍 Street Fighter 6 插件状态：\n\n${status.join('\n')}`
     })
 
-  // 清除Cookie
-  ctx.command('SF6清除', '清除当前Cookie')
+  // 清除Cookie — 彻底清理页面、Cookie、缓存、验证码状态
+  ctx.command('SF6清除', '清除当前Cookie及所有登录状态')
     .action(async ({ session }) => {
+      // 关闭登录页面
+      if (loginPage) {
+        // 先尝试清除浏览器级别的缓存
+        try {
+          const cdp = await loginPage.createCDPSession()
+          await cdp.send('Network.clearBrowserCookies')
+          await cdp.send('Network.clearBrowserCache')
+        } catch {}
+        try { await loginPage.close() } catch {}
+        loginPage = null
+      }
+      // 关闭验证码页面
+      if (captchaState) {
+        try { await captchaState.page.close() } catch {}
+        captchaState = null
+      }
+      // 清内存
       runtimeCookie = ''
       lastLoginAttempt = 0
-      // 同时清除磁盘持久化的 Cookie
+      // 清磁盘
       try { if (existsSync(COOKIE_FILE)) writeFileSync(COOKIE_FILE, '', 'utf8') } catch {}
-      infoLog(`用户 ${session?.userId} 手动清除Cookie`)
-      return '✅ 已清除当前Cookie（内存+磁盘），下次查询时将重新获取'
+      infoLog(`用户 ${session?.userId} 手动清除所有登录状态（页面+缓存+Cookie）`)
+      return '✅ 已彻底清除：浏览器页面已关闭、缓存已清理、Cookie 已删除（内存+磁盘）。\n下次 SF6登录 将是全新会话。'
     })
 
   // 帮助命令
