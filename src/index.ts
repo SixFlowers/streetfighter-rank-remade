@@ -811,16 +811,18 @@ export function apply(ctx: Context, config: Config) {
   // 检测是否被重定向到登录页
   function looksLikeLoginPage(html: string): boolean {
     const text = html.toLowerCase()
-    // 更精确的登录页检测 - 只有同时包含登录相关词汇和登录表单/按钮时才认为是登录页
+    // 登录关键词
     const hasLoginKeywords = /login|signin|登录|請登入|サインイン|sign in/.test(text)
+    // 登录表单特征（密码框 / 登录表单 / oauth按钮）
     const hasLoginForm = /type=["']password["']|login.?form|signin.?form|oauth|auth.?button/.test(text)
-    const hasProfileContent = /character_character_status|段位积分|league.?point|rank|profile/.test(text)
-    
-    // 如果有排位内容，就不是登录页
-    if (hasProfileContent) return false
-    
+    // 真正的排位/资料页面内容 — 注意：不包含 "profile"！URL 中的 profile 会导致误判
+    const hasRealProfileContent = /character_character_status|段位积分|league.?point|所用角色|character_name/.test(text)
+
     // 只有既有登录关键词又有登录表单时才认为是登录页
-    return hasLoginKeywords && hasLoginForm
+    // 但如果已经能确认有真实的排位内容，则不是登录页
+    if (hasLoginKeywords && hasLoginForm && !hasRealProfileContent) return true
+
+    return false
   }
 
   // 诊断截图失败原因

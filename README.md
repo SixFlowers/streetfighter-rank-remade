@@ -125,8 +125,11 @@
 
 ## 更新日志
 
+- **v0.4.9 (2026-08-07)**
+  - **修复**: `looksLikeLoginPage()` 的 `hasProfileContent` 正则匹配了 URL 中的 `profile` 关键词，导致 profile 页面永远被误判为"非登录页"，Cookie 验证步骤形同虚设。改为只匹配"所用角色"、"段位积分"等真实排位内容
+
 - **v0.4.8 (2026-08-07)**
-  - **修复**: 自动登录在检测到旧 Cookie 时跳过验证直接使用，导致查询返回 403。现在获取"已登录"Cookie 后会导航到 profile 页面验证有效性，无效则执行完整登录流程
+  - **修复**: 自动登录在检测到旧 Cookie 时跳过验证直接使用，导致查询返回 403。新增 Cookie 验证步骤：获取 Cookie 后导航到 profile 页面检查是否真的已登录
 
 - **v0.4.7 (2026-08-07)**
   - **修复**: `koishi.description` 缺少 `en`（英文）字段导致 marketplace 元数据解析崩溃（`Cannot convert undefined or null to object`），插件无法在控制台中启用

@@ -4,6 +4,39 @@
 
 ---
 
+## v0.4.9 (2026-08-07) — 修复 `looksLikeLoginPage` 对 profile 页面的误判
+
+### 症状
+v0.4.8 的 Cookie 验证步骤总是通过（显示"Cookie 验证有效"），但实际查询时仍返回 403，截图显示登录页面（"登录 / 注册"）。验证步骤形同虚设。
+
+### 根因
+`looksLikeLoginPage()` 函数的 `hasProfileContent` 正则中包含 `profile` 关键词：
+```
+/character_character_status|段位积分|league.?point|rank|profile/
+```
+验证步骤导航到 `/profile/3673694992` 时，页面 HTML 的 URL 和 meta 标签中包含 `profile`，导致 `hasProfileContent` 匹配成功 → `looksLikeLoginPage` 返回 `false`（认为不是登录页）→ 验证通过 → 拿着过期 Cookie 继续查询 → 403。
+
+### 修复
+1. 将 `hasProfileContent` 重命名为 `hasRealProfileContent`，移除模糊的 `profile` 和 `rank` 关键词
+2. 改用真正表示"已登录状态"的页面特征：`character_character_status`、`段位积分`、`league.?point`、`所用角色`、`character_name`
+3. 只有在**没有**真实排位内容 AND **有**登录关键词+登录表单时，才判定为登录页
+
+### 验证
+```bash
+npm run build
+node -e "const c=require('fs').readFileSync('./lib/index.js','utf8'); \
+  console.log('hasRealProfileContent:', c.includes('hasRealProfileContent')); \
+  console.log('profile keyword removed:', !c.match(/character_character_status.*rank.*profile/))"
+```
+
+### 回滚
+```bash
+git revert <commit-hash>
+npm run build && npm version patch && npm publish
+```
+
+---
+
 ## v0.4.8 (2026-08-07) — 自动登录 Cookie 有效性验证
 
 ### 症状
