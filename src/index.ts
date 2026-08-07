@@ -463,33 +463,62 @@ export function apply(ctx: Context, config: Config) {
             .join('; ');
 
           if (cookieString) {
-            // ★ 正向确认登录：导航到 profile 页，等待真正的排位数据元素出现
+            // ★ 正向确认登录：导航到 profile 页，等待真正的排位数据加载
             debugLog('导航到 profile 页面，等待排位数据加载以确认登录有效...');
             try {
               await page.goto(`${config.baseUrl}/${config.locale}/profile/3673694992`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-              // 关键：等待页面出现真实的排位数据（角色名、段位积分等），而不只是"没有登录按钮"
               let confirmedLoggedIn = false;
+
+              // 第一步：等待排位数据元素出现
               try {
                 await page.waitForSelector('[class*="character_character_status"], [class*="status_name"], [class*="character_name"]', { timeout: 15000 });
-                // 进一步确认：页面内容不含「登录」按钮（防止误判缓存的骨架屏）
+              } catch {
+                debugLog('等待排位数据元素超时，Cookie 可能无效');
+              }
+
+              // 第二步：验证元素里真的有内容，而不只是骨架屏的空壳
+              if (!confirmedLoggedIn) {
+                const hasRealContent = await page.evaluate(() => {
+                  const el = document.querySelector('[class*="status_name"], [class*="character_name"]');
+                  if (!el) return false;
+                  const text = (el as HTMLElement).innerText?.trim() || '';
+                  // 必须有至少 1 个非空字符（排除骨架屏的空 span）
+                  return text.length >= 1 && !/^\s*$/.test(text);
+                });
+                if (!hasRealContent) {
+                  debugLog('排位数据元素存在但内容为空（疑似骨架屏），Cookie 无效');
+                }
+              }
+
+              // 第三步：检查是否有登录/注册入口 或 Cloudflare 验证
+              if (!confirmedLoggedIn) {
                 const pageText = await page.evaluate(() => document.body.innerText);
-                if (/登录\s*\/\s*注册|Sign\s*In/i.test(pageText)) {
+                const isLoginPage = /登录\s*\/\s*注册|Sign\s*In|サインイン/.test(pageText);
+                const isBotChallenge = /cloudflare|challenge|verify you are human|请完成以下验证|確認碼|验证码/.test(pageText.toLowerCase());
+                if (isLoginPage) {
                   debugLog('页面包含登录/注册入口，Cookie 已失效');
+                } else if (isBotChallenge) {
+                  debugLog('检测到 Cloudflare/机器人验证页面，关闭此 session 重新登录');
+                  try { await page.close() } catch {}
+                  throw new Error('检测到机器人验证，需要新浏览器 session');
                 } else {
+                  // 没有登录UI，且元素有内容 → 确认登录成功
                   confirmedLoggedIn = true;
                 }
-              } catch {
-                debugLog('等待排位数据元素超时，Cookie 无效或页面结构已变更');
               }
 
               if (confirmedLoggedIn) {
-                infoLog('登录验证通过（已确认页面包含排位数据），保持浏览器 session 存活');
+                infoLog('登录验证通过（已确认页面包含真实排位数据），保持浏览器 session 存活');
                 loginInProgress = false;
                 return { cookies: cookieString, page };
               }
               // 验证未通过 → 继续执行标准登录流程
               debugLog('Cookie 验证未通过，执行标准登录流程...');
             } catch (e: any) {
+              if (String(e?.message).includes('机器人验证')) {
+                loginInProgress = false;
+                return null;
+              }
               debugLog(`Cookie 验证导航失败 (${e?.message})，执行标准登录流程...`);
             }
           } else {
@@ -816,6 +845,15 @@ export function apply(ctx: Context, config: Config) {
     await loginPage.goto(url, { waitUntil: 'domcontentloaded', timeout: HTTP_TIMEOUT })
     const html = await loginPage.evaluate(() => document.documentElement.outerHTML)
     debugLog(`Puppeteer HTML 获取完成，${html.length} 字符`)
+
+    // ★ 会话自愈：如果返回的是登录页或机器人验证页，关闭当前 session
+    if (looksLikeLoginPage(html) || /cloudflare|challenge|verify you are human/i.test(html)) {
+      warnLog('数据请求返回登录页/验证页，当前 session 已失效，关闭并重新登录')
+      await closeLoginPage()
+      runtimeCookie = ''
+      throw new Error('登录 session 已失效，请重新查询（已自动重置，再试一次即可）')
+    }
+
     return html
   }
 

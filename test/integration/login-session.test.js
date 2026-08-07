@@ -28,8 +28,9 @@ test('v0.5.0 — performAutoLogin 的 finally 不再关闭页面', () => {
   const fnBody = fnMatch[0];
   // page.close should only appear in catch (login失败), not in finally
   const closeOccurrences = (fnBody.match(/page\.close/g) || []).length;
-  assert.ok(closeOccurrences <= 1,
-    `page.close should appear at most once (in catch block), found ${closeOccurrences}`);
+  // page.close should only appear in error paths: catch block + bot challenge detection
+  assert.ok(closeOccurrences <= 2,
+    `page.close should appear at most twice (catch block + bot detection), found ${closeOccurrences}`);
 });
 
 test('v0.5.0 — fetchHtml 在 loginPage 存在时使用 puppeteer', () => {
